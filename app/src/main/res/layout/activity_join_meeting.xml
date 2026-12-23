@@ -21,7 +21,7 @@
         style="@style/Widget.MaterialComponents.TextInputLayout.OutlinedBox"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:hint="Meeting ID (9-12 digits)"
+        android:hint="Meeting ID or Invite Link"
         app:boxBackgroundColor="@color/input_bg"
         app:boxStrokeColor="@color/primary"
         app:boxCornerRadiusTopStart="12dp"
@@ -35,7 +35,7 @@
             android:id="@+id/etMeetingId"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:inputType="number"
+            android:inputType="textNoSuggestions"
             android:textColor="@color/input_text"
             android:textColorHint="@color/text_hint"
             android:textSize="16sp" />

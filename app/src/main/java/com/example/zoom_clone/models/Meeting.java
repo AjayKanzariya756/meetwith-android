@@ -1,10 +1,14 @@
 package com.example.zoom_clone.models;
 
+import com.google.firebase.firestore.Exclude;
+
 import java.io.Serializable;
 import java.util.HashMap;
 import java.util.Map;
 
 public class Meeting implements Serializable {
+    @Exclude
+    private String docId;
     private String name;
     private String meetingId;
     private String hostName;
@@ -24,6 +28,11 @@ public class Meeting implements Serializable {
         this.date = date;
         this.password = password;
     }
+
+    @Exclude
+    public String getDocId() { return docId != null ? docId : ""; }
+    @Exclude
+    public void setDocId(String docId) { this.docId = docId; }
 
     public String getName() { return name != null ? name : ""; }
     public void setName(String name) { this.name = name; }

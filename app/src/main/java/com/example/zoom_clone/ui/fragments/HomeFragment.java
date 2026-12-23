@@ -12,6 +12,7 @@ import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.appcompat.app.AlertDialog;
 import androidx.fragment.app.Fragment;
 import androidx.recyclerview.widget.LinearLayoutManager;
 
@@ -26,16 +27,20 @@ import com.example.zoom_clone.ui.conference.VideoConferenceActivity;
 import com.example.zoom_clone.ui.meetings.JoinMeetingActivity;
 import com.example.zoom_clone.ui.meetings.NewMeetingActivity;
 import com.example.zoom_clone.ui.meetings.ScheduleMeetingActivity;
+import com.example.zoom_clone.utils.MeetingLinkUtils;
 import com.google.firebase.firestore.QueryDocumentSnapshot;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
-public class HomeFragment extends Fragment implements MeetingAdapter.OnMeetingClickListener {
+public class HomeFragment extends Fragment {
 
     private FragmentHomeBinding binding;
     private FirebaseManager firebaseManager;
-    private MeetingAdapter meetingAdapter;
+    private MeetingAdapter upcomingAdapter;
+    private MeetingAdapter recentAdapter;
+    private boolean selectingUpcoming = false;
 
     @Nullable
     @Override
@@ -50,36 +55,92 @@ public class HomeFragment extends Fragment implements MeetingAdapter.OnMeetingCl
 
         firebaseManager = FirebaseManager.getInstance();
 
-        meetingAdapter = new MeetingAdapter(this);
+        upcomingAdapter = new MeetingAdapter(createListener(true));
+        binding.rvUpcomingMeetings.setLayoutManager(new LinearLayoutManager(getContext()));
+        binding.rvUpcomingMeetings.setAdapter(upcomingAdapter);
+
+        recentAdapter = new MeetingAdapter(createListener(false));
         binding.rvRecentMeetings.setLayoutManager(new LinearLayoutManager(getContext()));
-        binding.rvRecentMeetings.setAdapter(meetingAdapter);
+        binding.rvRecentMeetings.setAdapter(recentAdapter);
+
+        binding.btnHomeSelectAll.setOnClickListener(v -> {
+            if (selectingUpcoming) {
+                upcomingAdapter.selectAll();
+            } else {
+                recentAdapter.selectAll();
+            }
+        });
+        binding.btnHomeCancelSelection.setOnClickListener(v -> {
+            upcomingAdapter.clearSelection();
+            recentAdapter.clearSelection();
+        });
+        binding.btnHomeDeleteSelected.setOnClickListener(v -> confirmDeleteMultiple());
 
         loadUserData();
-        loadRecentMeetings();
+        loadMeetings();
 
         // 4 Quick Actions
-        binding.btnActionNewMeeting.setOnClickListener(v -> {
-            startActivity(new Intent(getActivity(), NewMeetingActivity.class));
-        });
+        binding.btnActionNewMeeting.setOnClickListener(v ->
+                startActivity(new Intent(getActivity(), NewMeetingActivity.class)));
 
-        binding.btnActionJoin.setOnClickListener(v -> {
-            startActivity(new Intent(getActivity(), JoinMeetingActivity.class));
-        });
+        binding.btnActionJoin.setOnClickListener(v ->
+                startActivity(new Intent(getActivity(), JoinMeetingActivity.class)));
 
-        binding.btnActionSchedule.setOnClickListener(v -> {
-            startActivity(new Intent(getActivity(), ScheduleMeetingActivity.class));
-        });
+        binding.btnActionSchedule.setOnClickListener(v ->
+                startActivity(new Intent(getActivity(), ScheduleMeetingActivity.class)));
 
         binding.btnActionShare.setOnClickListener(v -> {
             MeetUser user = firebaseManager.getCurUser();
             if (user != null) {
-                Intent shareIntent = new Intent(Intent.ACTION_SEND);
-                shareIntent.setType("text/plain");
-                shareIntent.putExtra(Intent.EXTRA_SUBJECT, "Join my MeetWith conference");
-                shareIntent.putExtra(Intent.EXTRA_TEXT, "Join my MeetWith conference using Meeting ID: " + user.getMeetingId());
-                startActivity(Intent.createChooser(shareIntent, "Share Meeting ID"));
+                MeetingLinkUtils.shareMeetingLink(
+                        requireContext(),
+                        user.getName() + "'s Personal Room",
+                        user.getMeetingId(),
+                        ""
+                );
             }
         });
+    }
+
+    private MeetingAdapter.OnMeetingClickListener createListener(boolean isUpcomingList) {
+        return new MeetingAdapter.OnMeetingClickListener() {
+            @Override
+            public void onJoinClick(Meeting meeting) {
+                launchMeeting(meeting);
+            }
+
+            @Override
+            public void onDeleteClick(Meeting meeting, boolean isUpcoming) {
+                confirmDeleteSingle(meeting, isUpcoming);
+            }
+
+            @Override
+            public void onSelectionChanged(int selectedCount, boolean inSelectionMode) {
+                if (!isAdded()) return;
+                if (inSelectionMode) {
+                    selectingUpcoming = isUpcomingList;
+                    if (isUpcomingList && recentAdapter.isSelectionMode()) {
+                        recentAdapter.clearSelection();
+                    } else if (!isUpcomingList && upcomingAdapter.isSelectionMode()) {
+                        upcomingAdapter.clearSelection();
+                    }
+                    binding.homeSelectionBar.setVisibility(View.VISIBLE);
+                    binding.tvHomeSelectedCount.setText(selectedCount + " selected");
+                    binding.btnHomeDeleteSelected.setText(isUpcomingList ? "Cancel" : "Delete");
+                } else if (!upcomingAdapter.isSelectionMode() && !recentAdapter.isSelectionMode()) {
+                    binding.homeSelectionBar.setVisibility(View.GONE);
+                }
+            }
+        };
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (firebaseManager != null) {
+            loadUserData();
+            loadMeetings();
+        }
     }
 
     private void loadUserData() {
@@ -92,8 +153,10 @@ public class HomeFragment extends Fragment implements MeetingAdapter.OnMeetingCl
                 ClipboardManager clipboard = (ClipboardManager) requireContext()
                         .getSystemService(Context.CLIPBOARD_SERVICE);
                 ClipData clip = ClipData.newPlainText("Meeting ID", meetId);
-                clipboard.setPrimaryClip(clip);
-                Toast.makeText(getContext(), "Meeting ID copied!", Toast.LENGTH_SHORT).show();
+                if (clipboard != null) {
+                    clipboard.setPrimaryClip(clip);
+                    Toast.makeText(getContext(), "Meeting ID copied!", Toast.LENGTH_SHORT).show();
+                }
             });
             if (user.getImage() != null && !user.getImage().isEmpty()) {
                 Glide.with(this)
@@ -106,27 +169,135 @@ public class HomeFragment extends Fragment implements MeetingAdapter.OnMeetingCl
             firebaseManager.fetchSelfData().addOnSuccessListener(u -> {
                 if (u != null && isAdded()) {
                     loadUserData();
+                    loadMeetings();
                 }
             });
         }
     }
 
-    private void loadRecentMeetings() {
-        if (firebaseManager.getCreatedMeetingsQuery() != null) {
-            firebaseManager.getCreatedMeetingsQuery().limit(5).get().addOnSuccessListener(snapshots -> {
-                if (!isAdded()) return;
-                List<Meeting> list = new ArrayList<>();
-                for (QueryDocumentSnapshot doc : snapshots) {
-                    list.add(doc.toObject(Meeting.class));
+    private void loadMeetings() {
+        if (firebaseManager.getCreatedMeetingsQuery() == null) return;
+        firebaseManager.getCreatedMeetingsQuery().get().addOnSuccessListener(snapshots -> {
+            if (!isAdded()) return;
+            long now = System.currentTimeMillis();
+            List<Meeting> upcoming = new ArrayList<>();
+            List<Meeting> recent = new ArrayList<>();
+
+            for (QueryDocumentSnapshot doc : snapshots) {
+                Meeting m = doc.toObject(Meeting.class);
+                m.setDocId(doc.getId());
+                long ts = MeetingAdapter.parseTimestamp(m.getDate());
+                if (ts > now) {
+                    upcoming.add(m);
+                } else {
+                    recent.add(m);
                 }
-                meetingAdapter.setMeetings(list);
-                binding.tvNoRecentMeetings.setVisibility(list.isEmpty() ? View.VISIBLE : View.GONE);
-            });
-        }
+            }
+
+            // Soonest upcoming meetings first
+            Collections.sort(upcoming, (a, b) ->
+                    Long.compare(MeetingAdapter.parseTimestamp(a.getDate()), MeetingAdapter.parseTimestamp(b.getDate())));
+
+            // Most recent past meetings first (capped at 5)
+            Collections.sort(recent, (a, b) ->
+                    Long.compare(MeetingAdapter.parseTimestamp(b.getDate()), MeetingAdapter.parseTimestamp(a.getDate())));
+            if (recent.size() > 5) {
+                recent = new ArrayList<>(recent.subList(0, 5));
+            }
+
+            upcomingAdapter.setMeetings(upcoming);
+            binding.tvNoUpcomingMeetings.setVisibility(upcoming.isEmpty() ? View.VISIBLE : View.GONE);
+
+            recentAdapter.setMeetings(recent);
+            binding.tvNoRecentMeetings.setVisibility(recent.isEmpty() ? View.VISIBLE : View.GONE);
+        });
     }
 
-    @Override
-    public void onJoinClick(Meeting meeting) {
+    private void confirmDeleteSingle(Meeting meeting, boolean isUpcoming) {
+        if (meeting.getDocId().isEmpty()) {
+            Toast.makeText(getContext(), "Unable to delete this record.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String title = isUpcoming ? "Cancel Scheduled Meeting" : "Delete Meeting";
+        String msg = isUpcoming
+                ? "Cancel \"" + meeting.getName() + "\" and remove its reminder?"
+                : "Delete \"" + meeting.getName() + "\" from recent meetings?";
+        String positive = isUpcoming ? "Cancel Meeting" : "Delete";
+
+        new AlertDialog.Builder(requireContext())
+                .setTitle(title)
+                .setMessage(msg)
+                .setPositiveButton(positive, (dialog, which) ->
+                        firebaseManager.deleteCreatedMeeting(meeting.getDocId())
+                                .addOnSuccessListener(v -> {
+                                    if (isUpcoming) {
+                                        ScheduleMeetingActivity.cancelReminder(
+                                                getContext(), MeetingAdapter.parseTimestamp(meeting.getDate()));
+                                    }
+                                    if (isAdded()) {
+                                        Toast.makeText(getContext(),
+                                                isUpcoming ? "Scheduled meeting cancelled." : "Meeting deleted.",
+                                                Toast.LENGTH_SHORT).show();
+                                        loadMeetings();
+                                    }
+                                })
+                                .addOnFailureListener(e -> {
+                                    if (isAdded()) {
+                                        Toast.makeText(getContext(), "Failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                                    }
+                                }))
+                .setNegativeButton("Keep", null)
+                .show();
+    }
+
+    private void confirmDeleteMultiple() {
+        MeetingAdapter activeAdapter = selectingUpcoming ? upcomingAdapter : recentAdapter;
+        List<Meeting> selected = activeAdapter.getSelectedMeetings();
+        if (selected.isEmpty()) return;
+
+        String actionWord = selectingUpcoming ? "Cancel" : "Delete";
+        new AlertDialog.Builder(requireContext())
+                .setTitle(actionWord + " Selected Meetings")
+                .setMessage(actionWord + " " + selected.size() + " selected meeting"
+                        + (selected.size() > 1 ? "s" : "") + "?")
+                .setPositiveButton(actionWord, (dialog, which) -> {
+                    List<String> docIds = new ArrayList<>();
+                    for (Meeting m : selected) {
+                        if (!m.getDocId().isEmpty()) {
+                            docIds.add(m.getDocId());
+                        }
+                    }
+                    if (docIds.isEmpty()) {
+                        activeAdapter.clearSelection();
+                        return;
+                    }
+                    firebaseManager.deleteCreatedMeetingsBatch(docIds)
+                            .addOnSuccessListener(v -> {
+                                if (selectingUpcoming) {
+                                    for (Meeting m : selected) {
+                                        ScheduleMeetingActivity.cancelReminder(
+                                                getContext(), MeetingAdapter.parseTimestamp(m.getDate()));
+                                    }
+                                }
+                                if (isAdded()) {
+                                    Toast.makeText(getContext(),
+                                            docIds.size() + " meeting(s) " + (selectingUpcoming ? "cancelled." : "deleted."),
+                                            Toast.LENGTH_SHORT).show();
+                                    activeAdapter.clearSelection();
+                                    loadMeetings();
+                                }
+                            })
+                            .addOnFailureListener(e -> {
+                                if (isAdded()) {
+                                    Toast.makeText(getContext(), "Failed: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                                }
+                            });
+                })
+                .setNegativeButton("Keep", null)
+                .show();
+    }
+
+    private void launchMeeting(Meeting meeting) {
         MeetUser user = firebaseManager.getCurUser();
         String userId = user != null ? user.getId() : "user_" + System.currentTimeMillis();
         String userName = user != null ? user.getName() : "Guest";
@@ -135,6 +306,8 @@ public class HomeFragment extends Fragment implements MeetingAdapter.OnMeetingCl
         intent.putExtra("conferenceID", meeting.getMeetingId());
         intent.putExtra("userID", userId);
         intent.putExtra("userName", userName);
+        intent.putExtra("meetingTitle", meeting.getName());
+        intent.putExtra("meetingPassword", meeting.getPassword());
         startActivity(intent);
     }
 }

@@ -188,17 +188,24 @@ public class FirebaseManager {
         });
     }
 
-    // Create instant meeting
+    // Create instant meeting (uses personal meeting ID by default)
     public Task<DocumentReference> createMeeting(String meetingName, String password) {
+        String pmi = curUser != null ? curUser.getMeetingId() : "";
+        return createMeeting(pmi, meetingName, password);
+    }
+
+    // Create instant meeting with explicit meeting ID (supports personal or random IDs)
+    public Task<DocumentReference> createMeeting(String meetingId, String meetingName, String password) {
         if (curUser == null && auth != null && auth.getCurrentUser() != null) {
             return fetchSelfData().continueWithTask(t -> {
                 if (curUser == null) {
                     return Tasks.forException(new IllegalStateException("User profile not found in database"));
                 }
+                String resolvedId = (meetingId != null && !meetingId.trim().isEmpty()) ? meetingId.trim() : curUser.getMeetingId();
                 String time = String.valueOf(System.currentTimeMillis());
                 Meeting meeting = new Meeting(
                         meetingName,
-                        curUser.getMeetingId(),
+                        resolvedId,
                         curUser.getName(),
                         curUser.getEmail(),
                         time,
@@ -211,10 +218,11 @@ public class FirebaseManager {
         if (curUser == null) {
             return Tasks.forException(new IllegalStateException("User not logged in"));
         }
+        String resolvedId = (meetingId != null && !meetingId.trim().isEmpty()) ? meetingId.trim() : curUser.getMeetingId();
         String time = String.valueOf(System.currentTimeMillis());
         Meeting meeting = new Meeting(
                 meetingName,
-                curUser.getMeetingId(),
+                resolvedId,
                 curUser.getName(),
                 curUser.getEmail(),
                 time,
@@ -236,6 +244,33 @@ public class FirebaseManager {
                         return snapshot.getDocuments().get(0).toObject(Meeting.class);
                     }
                     return null;
+                });
+    }
+
+    // Find latest meeting created by host for a given meetingId (used for password verification)
+    public Task<Meeting> fetchLatestMeetingByHostAndId(String hostId, String meetingId) {
+        return firestore.collection("users").document(hostId)
+                .collection("your_meeting")
+                .whereEqualTo("meetingId", meetingId)
+                .get()
+                .continueWith(task -> {
+                    QuerySnapshot snapshot = task.getResult();
+                    if (snapshot == null || snapshot.isEmpty()) return null;
+                    Meeting latest = null;
+                    long latestTime = -1;
+                    for (DocumentSnapshot doc : snapshot.getDocuments()) {
+                        Meeting m = doc.toObject(Meeting.class);
+                        if (m == null) continue;
+                        long ts = 0;
+                        try {
+                            ts = Long.parseLong(m.getDate());
+                        } catch (Exception ignored) {}
+                        if (latest == null || ts >= latestTime) {
+                            latest = m;
+                            latestTime = ts;
+                        }
+                    }
+                    return latest;
                 });
     }
 
@@ -269,12 +304,39 @@ public class FirebaseManager {
                 .collection("Joined_Meeting").add(meeting.toMap());
     }
 
-    // Schedule meeting
+    // Schedule meeting (uses personal meeting ID by default)
     public Task<DocumentReference> createUpcomingMeeting(String name, String password, String scheduledTime) {
-        if (curUser == null) throw new IllegalStateException("User not loaded");
+        String pmi = curUser != null ? curUser.getMeetingId() : "";
+        return createUpcomingMeeting(pmi, name, password, scheduledTime);
+    }
+
+    // Schedule meeting with explicit meeting ID (supports personal or unique random code)
+    public Task<DocumentReference> createUpcomingMeeting(String meetingId, String name, String password, String scheduledTime) {
+        if (curUser == null && auth != null && auth.getCurrentUser() != null) {
+            return fetchSelfData().continueWithTask(t -> {
+                if (curUser == null) {
+                    return Tasks.forException(new IllegalStateException("User profile not found in database"));
+                }
+                String resolvedId = (meetingId != null && !meetingId.trim().isEmpty()) ? meetingId.trim() : curUser.getMeetingId();
+                Meeting meeting = new Meeting(
+                        name,
+                        resolvedId,
+                        curUser.getName(),
+                        curUser.getEmail(),
+                        scheduledTime,
+                        password
+                );
+                return firestore.collection("users").document(curUser.getId())
+                        .collection("your_meeting").add(meeting.toMap());
+            });
+        }
+        if (curUser == null) {
+            return Tasks.forException(new IllegalStateException("User not loaded"));
+        }
+        String resolvedId = (meetingId != null && !meetingId.trim().isEmpty()) ? meetingId.trim() : curUser.getMeetingId();
         Meeting meeting = new Meeting(
                 name,
-                curUser.getMeetingId(),
+                resolvedId,
                 curUser.getName(),
                 curUser.getEmail(),
                 scheduledTime,
@@ -305,6 +367,48 @@ public class FirebaseManager {
 
     public Query getAllUsersQuery() {
         return firestore.collection("users");
+    }
+
+    // Delete single created/scheduled meeting
+    public Task<Void> deleteCreatedMeeting(String docId) {
+        if (curUser == null) return Tasks.forException(new IllegalStateException("User not loaded"));
+        return firestore.collection("users").document(curUser.getId())
+                .collection("your_meeting").document(docId).delete();
+    }
+
+    // Delete single joined meeting history record
+    public Task<Void> deleteJoinedMeeting(String docId) {
+        if (curUser == null) return Tasks.forException(new IllegalStateException("User not loaded"));
+        return firestore.collection("users").document(curUser.getId())
+                .collection("Joined_Meeting").document(docId).delete();
+    }
+
+    // Batch delete multiple created/scheduled meetings
+    public Task<Void> deleteCreatedMeetingsBatch(List<String> docIds) {
+        if (curUser == null) return Tasks.forException(new IllegalStateException("User not loaded"));
+        WriteBatch batch = firestore.batch();
+        CollectionReference col = firestore.collection("users").document(curUser.getId())
+                .collection("your_meeting");
+        for (String id : docIds) {
+            if (id != null && !id.isEmpty()) {
+                batch.delete(col.document(id));
+            }
+        }
+        return batch.commit();
+    }
+
+    // Batch delete multiple joined meeting history records
+    public Task<Void> deleteJoinedMeetingsBatch(List<String> docIds) {
+        if (curUser == null) return Tasks.forException(new IllegalStateException("User not loaded"));
+        WriteBatch batch = firestore.batch();
+        CollectionReference col = firestore.collection("users").document(curUser.getId())
+                .collection("Joined_Meeting");
+        for (String id : docIds) {
+            if (id != null && !id.isEmpty()) {
+                batch.delete(col.document(id));
+            }
+        }
+        return batch.commit();
     }
 
     // Contact management
